@@ -253,9 +253,9 @@ impl VoiceSensitivity {
 
     pub fn min_confidence(self) -> f32 {
         match self {
-            VoiceSensitivity::Strict => 0.84,
-            VoiceSensitivity::Balanced => 0.70,
-            VoiceSensitivity::Sensitive => 0.56,
+            VoiceSensitivity::Strict => 0.75,
+            VoiceSensitivity::Balanced => 0.48,
+            VoiceSensitivity::Sensitive => 0.30,
         }
     }
 

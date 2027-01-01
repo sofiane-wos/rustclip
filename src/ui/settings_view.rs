@@ -348,14 +348,26 @@ pub fn show(app: &mut RustClipApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                 ui.end_row();
 
                 ui.label(RichText::new("Status").color(TEXT_MUTED));
-                let vs = app.engine.status.read().voice_status.clone();
-                ui.label(RichText::new(&vs).size(12.5).color(
-                    if vs.starts_with("Listening") {
-                        ACCENT_GREEN
-                    } else {
-                        TEXT_MUTED
-                    },
-                ));
+                let (vs, last_heard) = {
+                    let st = app.engine.status.read();
+                    (st.voice_status.clone(), st.voice_last_heard.clone())
+                };
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(&vs).size(12.5).color(
+                        if vs.starts_with("Listening") {
+                            ACCENT_GREEN
+                        } else {
+                            TEXT_MUTED
+                        },
+                    ));
+                    if let Some(heard) = last_heard {
+                        ui.label(
+                            RichText::new(format!("Last heard: {}", heard))
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                        );
+                    }
+                });
                 ui.end_row();
             });
         ui.add_space(4.0);

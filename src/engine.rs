@@ -62,6 +62,7 @@ pub struct EngineStatus {
     pub encoder_name: String,
     pub detected_game: String,
     pub voice_status: String,
+    pub voice_last_heard: Option<String>,
     pub actual_fps: f32,
     pub saving_clip: bool,
     pub last_message: Option<String>,
@@ -79,6 +80,7 @@ impl Default for EngineStatus {
             encoder_name: "Idle".to_string(),
             detected_game: "Desktop".to_string(),
             voice_status: "Off".to_string(),
+            voice_last_heard: None,
             actual_fps: 0.0,
             saving_clip: false,
             last_message: None,
@@ -540,6 +542,10 @@ fn run_engine(
                 0
             };
             st.actual_fps = pipeline.as_ref().map(|p| p.current_fps).unwrap_or(0.0);
+            if let Some(vl) = voice_listener.as_ref() {
+                st.voice_status = vl.status.read().clone();
+                st.voice_last_heard = vl.last_heard.read().clone();
+            }
         }
     }
 
@@ -966,11 +972,13 @@ fn sync_voice_listener(
             *voice_listener = None;
             *voice_key = None;
         }
-        status.write().voice_status = if config.voice.enabled {
+        let mut st = status.write();
+        st.voice_status = if config.voice.enabled {
             "Standby (enable Instant Replay)".to_string()
         } else {
             "Off".to_string()
         };
+        st.voice_last_heard = None;
         return;
     }
 
@@ -979,18 +987,15 @@ fn sync_voice_listener(
     let desired = (phrases.clone(), conf_key);
 
     if voice_listener.is_none() || voice_key.as_ref() != Some(&desired) {
-        *voice_listener = Some(VoiceListenerHandle::start(
+        let vl = VoiceListenerHandle::start(
             phrases,
             config.voice.sensitivity.min_confidence(),
             cmd_tx.clone(),
             egui_ctx.clone(),
-        ));
+        );
+        status.write().voice_status = vl.status.read().clone();
+        *voice_listener = Some(vl);
         *voice_key = Some(desired);
-    }
-
-    if let Some(vl) = voice_listener.as_ref() {
-        let s = vl.status.read().clone();
-        status.write().voice_status = s;
     }
 }
 
