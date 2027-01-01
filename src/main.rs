@@ -4,6 +4,7 @@ mod buffer;
 mod capture;
 mod clips;
 mod config;
+mod discord;
 mod encode;
 mod engine;
 mod game_detect;
@@ -11,6 +12,7 @@ mod hotkeys;
 mod sound;
 mod tray_and_hotkeys;
 mod ui;
+mod voice;
 
 use eframe::egui;
 use windows::core::w;

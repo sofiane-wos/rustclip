@@ -229,6 +229,105 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceSensitivity {
+    Strict,
+    Balanced,
+    Sensitive,
+}
+
+impl Default for VoiceSensitivity {
+    fn default() -> Self {
+        VoiceSensitivity::Balanced
+    }
+}
+
+impl VoiceSensitivity {
+    pub fn label(self) -> &'static str {
+        match self {
+            VoiceSensitivity::Strict => "Strict",
+            VoiceSensitivity::Balanced => "Balanced",
+            VoiceSensitivity::Sensitive => "Sensitive",
+        }
+    }
+
+    pub fn min_confidence(self) -> f32 {
+        match self {
+            VoiceSensitivity::Strict => 0.84,
+            VoiceSensitivity::Balanced => 0.70,
+            VoiceSensitivity::Sensitive => 0.56,
+        }
+    }
+
+    pub fn all() -> &'static [VoiceSensitivity] {
+        &[
+            VoiceSensitivity::Strict,
+            VoiceSensitivity::Balanced,
+            VoiceSensitivity::Sensitive,
+        ]
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct VoiceConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_voice_phrases")]
+    pub phrases: String,
+    #[serde(default)]
+    pub sensitivity: VoiceSensitivity,
+}
+
+fn default_voice_phrases() -> String {
+    "clip it, clip that".to_string()
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            phrases: default_voice_phrases(),
+            sensitivity: VoiceSensitivity::Balanced,
+        }
+    }
+}
+
+impl VoiceConfig {
+    pub fn parsed_phrases(&self) -> Vec<String> {
+        let list: Vec<String> = self
+            .phrases
+            .split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if list.is_empty() {
+            vec!["clip it".to_string()]
+        } else {
+            list
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct DiscordConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default = "default_true")]
+    pub show_game_name: bool,
+}
+
+impl Default for DiscordConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            client_id: String::new(),
+            show_game_name: true,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AppConfig {
     pub resolution: Resolution,
@@ -246,6 +345,10 @@ pub struct AppConfig {
     pub show_notifications: bool,
     #[serde(default = "default_true")]
     pub play_sound_on_clip: bool,
+    #[serde(default)]
+    pub voice: VoiceConfig,
+    #[serde(default)]
+    pub discord: DiscordConfig,
 }
 
 impl Default for AppConfig {
@@ -268,6 +371,8 @@ impl Default for AppConfig {
             start_replay_on_launch: false,
             show_notifications: true,
             play_sound_on_clip: true,
+            voice: VoiceConfig::default(),
+            discord: DiscordConfig::default(),
         }
     }
 }

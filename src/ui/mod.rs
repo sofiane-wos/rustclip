@@ -14,7 +14,8 @@ use eframe::egui::{
 use crate::capture::{enumerate_monitors, MonitorInfo};
 use crate::clips::{scan_clips, ClipEntry};
 use crate::config::AppConfig;
-use crate::engine::{EngineCommand, EngineEvent, EngineHandle};
+use crate::discord::{DiscordPresenceHandle, PresenceSnapshot};
+use crate::engine::{EngineCommand, EngineEvent, EngineHandle, EngineStatus};
 use crate::tray_and_hotkeys::{TrayEvent, TrayHandle};
 
 pub const BG_DARK: Color32 = Color32::from_rgb(15, 18, 24);
@@ -53,6 +54,7 @@ pub struct RustClipApp {
     pub config: AppConfig,
     pub engine: EngineHandle,
     pub tray: TrayHandle,
+    pub discord: DiscordPresenceHandle,
     tray_rx: Receiver<TrayEvent>,
     engine_rx: Receiver<EngineEvent>,
     pub active_tab: ActiveTab,
@@ -94,6 +96,11 @@ impl RustClipApp {
         // Connect tray & global hotkeys straight to engine so clipping works even when hidden in tray.
         tray.attach_engine(engine.cmd_sender());
 
+        let discord = DiscordPresenceHandle::start(build_presence_snapshot(
+            &config,
+            &engine.status.read().clone(),
+        ));
+
         if config.start_replay_on_launch {
             engine.send(EngineCommand::StartReplay);
         }
@@ -105,6 +112,7 @@ impl RustClipApp {
             config,
             engine,
             tray,
+            discord,
             tray_rx,
             engine_rx,
             active_tab: ActiveTab::Dashboard,
@@ -231,6 +239,7 @@ impl eframe::App for RustClipApp {
         }
 
         let status = self.engine.status.read().clone();
+        self.discord.update(build_presence_snapshot(&self.config, &status));
 
         // Only schedule timer repaints when the window is visible and capture is active.
         if !self.hidden_in_tray && (status.replay_active || status.recording_active || status.saving_clip) {
@@ -382,8 +391,23 @@ impl eframe::App for RustClipApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.discord.shutdown();
         self.engine.shutdown();
         self.tray.shutdown();
+    }
+}
+
+fn build_presence_snapshot(config: &AppConfig, status: &EngineStatus) -> PresenceSnapshot {
+    PresenceSnapshot {
+        enabled: config.discord.enabled,
+        client_id: config.discord.client_id.clone(),
+        show_game_name: config.discord.show_game_name,
+        replay_active: status.replay_active,
+        recording_active: status.recording_active,
+        clip_secs: config.clip_duration.as_secs(),
+        resolution_label: config.resolution.label().to_string(),
+        fps_label: config.fps.label().to_string(),
+        detected_game: status.detected_game.clone(),
     }
 }
 

@@ -21,6 +21,7 @@ use crate::encode::MfGuard;
 use crate::game_detect::detect_foreground_window;
 use crate::sound;
 use crate::tray_and_hotkeys::TrayHandle;
+use crate::voice::VoiceListenerHandle;
 
 #[derive(Clone, Debug)]
 pub enum EngineCommand {
@@ -60,6 +61,7 @@ pub struct EngineStatus {
     pub buffer_memory_bytes: usize,
     pub encoder_name: String,
     pub detected_game: String,
+    pub voice_status: String,
     pub actual_fps: f32,
     pub saving_clip: bool,
     pub last_message: Option<String>,
@@ -76,6 +78,7 @@ impl Default for EngineStatus {
             buffer_memory_bytes: 0,
             encoder_name: "Idle".to_string(),
             detected_game: "Desktop".to_string(),
+            voice_status: "Off".to_string(),
             actual_fps: 0.0,
             saving_clip: false,
             last_message: None,
@@ -98,13 +101,22 @@ impl EngineHandle {
         egui_ctx: EguiContext,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCommand>();
+        let cmd_tx_engine = cmd_tx.clone();
         let status = Arc::new(RwLock::new(EngineStatus::default()));
         let status_clone = Arc::clone(&status);
 
         let join_handle = thread::Builder::new()
             .name("rustclip-engine".into())
             .spawn(move || {
-                run_engine(initial_config, cmd_rx, event_tx, status_clone, tray, egui_ctx);
+                run_engine(
+                    initial_config,
+                    cmd_tx_engine,
+                    cmd_rx,
+                    event_tx,
+                    status_clone,
+                    tray,
+                    egui_ctx,
+                );
             })
             .expect("Failed to spawn engine thread");
 
@@ -214,6 +226,7 @@ struct LiveRecording {
 
 fn run_engine(
     mut config: AppConfig,
+    cmd_tx_self: Sender<EngineCommand>,
     cmd_rx: Receiver<EngineCommand>,
     event_tx: Sender<EngineEvent>,
     status: Arc<RwLock<EngineStatus>>,
@@ -243,6 +256,8 @@ fn run_engine(
     let mut replay_active = false;
     let mut live_recording: Option<LiveRecording> = None;
     let mut pipeline: Option<ActivePipeline> = None;
+    let mut voice_listener: Option<VoiceListenerHandle> = None;
+    let mut voice_key: Option<(Vec<String>, u32)> = None;
     let mut replay_buffer = ReplayBuffer::new(config.clip_duration.as_secs());
     let mut last_status_push = Instant::now();
     let mut last_game_poll = Instant::now();
@@ -251,6 +266,17 @@ fn run_engine(
     let mut shutdown = false;
 
     while !shutdown {
+        // Keep the lightweight SAPI voice listener alive ONLY while Instant Replay & Voice Clip are both ON.
+        sync_voice_listener(
+            replay_active,
+            &config,
+            &mut voice_listener,
+            &mut voice_key,
+            &cmd_tx_self,
+            &egui_ctx,
+            &status,
+        );
+
         // When both replay buffer and recording are OFF, block completely on cmd_rx
         // so RustClip uses 0% CPU, 0% GPU, and 0 MB buffer RAM while idle.
         let need_pipeline = replay_active || live_recording.is_some();
@@ -518,6 +544,7 @@ fn run_engine(
     }
 
     // Finalize any active recording cleanly before exiting.
+    drop(voice_listener);
     if let Some(rec) = live_recording.take() {
         finalize_recording(rec, &config, &event_tx, &status, &tray, &egui_ctx);
     }
@@ -922,6 +949,49 @@ fn finalize_recording(
         }
     }
     egui_ctx.request_repaint();
+}
+
+fn sync_voice_listener(
+    replay_active: bool,
+    config: &AppConfig,
+    voice_listener: &mut Option<VoiceListenerHandle>,
+    voice_key: &mut Option<(Vec<String>, u32)>,
+    cmd_tx: &Sender<EngineCommand>,
+    egui_ctx: &EguiContext,
+    status: &Arc<RwLock<EngineStatus>>,
+) {
+    let want_active = replay_active && config.voice.enabled;
+    if !want_active {
+        if voice_listener.is_some() {
+            *voice_listener = None;
+            *voice_key = None;
+        }
+        status.write().voice_status = if config.voice.enabled {
+            "Standby (enable Instant Replay)".to_string()
+        } else {
+            "Off".to_string()
+        };
+        return;
+    }
+
+    let phrases = config.voice.parsed_phrases();
+    let conf_key = (config.voice.sensitivity.min_confidence() * 100.0) as u32;
+    let desired = (phrases.clone(), conf_key);
+
+    if voice_listener.is_none() || voice_key.as_ref() != Some(&desired) {
+        *voice_listener = Some(VoiceListenerHandle::start(
+            phrases,
+            config.voice.sensitivity.min_confidence(),
+            cmd_tx.clone(),
+            egui_ctx.clone(),
+        ));
+        *voice_key = Some(desired);
+    }
+
+    if let Some(vl) = voice_listener.as_ref() {
+        let s = vl.status.read().clone();
+        status.write().voice_status = s;
+    }
 }
 
 fn refresh_detected_game(last_active_game: &mut String, status: &Arc<RwLock<EngineStatus>>) {

@@ -1,9 +1,12 @@
 use eframe::egui::{self, RichText, Rounding, Stroke, Vec2};
 
-use crate::config::{ClipDuration, Fps, HotkeyConfig, QualityPreset, Resolution};
+use crate::config::{
+    ClipDuration, Fps, HotkeyConfig, QualityPreset, Resolution, VoiceSensitivity,
+};
 use crate::hotkeys::{egui_key_to_vk, HotkeyBinding};
 use crate::ui::{
-    card_frame, HotkeySlot, RustClipApp, ACCENT_AMBER, ACCENT_BLUE, TEXT_MUTED, TEXT_PRIMARY,
+    card_frame, HotkeySlot, RustClipApp, ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, TEXT_MUTED,
+    TEXT_PRIMARY,
 };
 
 pub fn show(app: &mut RustClipApp, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -278,6 +281,178 @@ pub fn show(app: &mut RustClipApp, ui: &mut egui::Ui, ctx: &egui::Context) {
 
     ui.add_space(12.0);
 
+    // --- Voice Clip ---
+    card_frame().show(ui, |ui| {
+        ui.label(
+            RichText::new("VOICE CLIP (WINDOWS SAPI)")
+                .size(11.0)
+                .color(TEXT_MUTED)
+                .strong(),
+        );
+        ui.add_space(10.0);
+
+        if ui
+            .checkbox(
+                &mut app.config.voice.enabled,
+                "Listen for voice trigger while Instant Replay is active (0% idle CPU/RAM)",
+            )
+            .changed()
+        {
+            config_changed = true;
+        }
+
+        ui.add_space(8.0);
+        egui::Grid::new("voice_settings_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label(RichText::new("Trigger Phrases").color(TEXT_MUTED));
+                ui.horizontal(|ui| {
+                    let resp = ui.add_enabled(
+                        app.config.voice.enabled,
+                        egui::TextEdit::singleline(&mut app.config.voice.phrases)
+                            .hint_text("clip it, clip that")
+                            .desired_width(240.0),
+                    );
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        config_changed = true;
+                    }
+                    if ui
+                        .add_enabled(app.config.voice.enabled, egui::Button::new("Apply"))
+                        .clicked()
+                    {
+                        config_changed = true;
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Sensitivity").color(TEXT_MUTED));
+                ui.horizontal(|ui| {
+                    for s in VoiceSensitivity::all() {
+                        if ui
+                            .add_enabled(
+                                app.config.voice.enabled,
+                                egui::SelectableLabel::new(
+                                    app.config.voice.sensitivity == *s,
+                                    s.label(),
+                                ),
+                            )
+                            .clicked()
+                            && app.config.voice.sensitivity != *s
+                        {
+                            app.config.voice.sensitivity = *s;
+                            config_changed = true;
+                        }
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Status").color(TEXT_MUTED));
+                let vs = app.engine.status.read().voice_status.clone();
+                ui.label(RichText::new(&vs).size(12.5).color(
+                    if vs.starts_with("Listening") {
+                        ACCENT_GREEN
+                    } else {
+                        TEXT_MUTED
+                    },
+                ));
+                ui.end_row();
+            });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Comma-separated phrases (e.g. \"clip it, clip that\"). Uses built-in offline Windows speech recognition.")
+                .size(11.5)
+                .color(TEXT_MUTED),
+        );
+    });
+
+    ui.add_space(12.0);
+
+    // --- Discord Rich Presence ---
+    card_frame().show(ui, |ui| {
+        ui.label(
+            RichText::new("DISCORD RICH PRESENCE")
+                .size(11.0)
+                .color(TEXT_MUTED)
+                .strong(),
+        );
+        ui.add_space(10.0);
+
+        if ui
+            .checkbox(
+                &mut app.config.discord.enabled,
+                "Show RustClip status in Discord",
+            )
+            .changed()
+        {
+            config_changed = true;
+        }
+
+        ui.add_space(8.0);
+        egui::Grid::new("discord_settings_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label(RichText::new("Application ID").color(TEXT_MUTED));
+                ui.horizontal(|ui| {
+                    let resp = ui.add_enabled(
+                        app.config.discord.enabled,
+                        egui::TextEdit::singleline(&mut app.config.discord.client_id)
+                            .hint_text("Paste Discord Application ID...")
+                            .desired_width(220.0),
+                    );
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        config_changed = true;
+                    }
+                    if ui
+                        .add_enabled(app.config.discord.enabled, egui::Button::new("Save"))
+                        .clicked()
+                    {
+                        config_changed = true;
+                    }
+                    if ui.button("Open Developer Portal").clicked() {
+                        open_url("https://discord.com/developers/applications");
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Status").color(TEXT_MUTED));
+                let ds = app.discord.status.read().clone();
+                ui.label(RichText::new(&ds).size(12.5).color(if ds == "Connected" {
+                    ACCENT_GREEN
+                } else if ds.contains("Invalid") || ds.contains("rejected") {
+                    ACCENT_AMBER
+                } else {
+                    TEXT_MUTED
+                }));
+                ui.end_row();
+            });
+
+        ui.add_space(6.0);
+        if ui
+            .add_enabled(
+                app.config.discord.enabled,
+                egui::Checkbox::new(
+                    &mut app.config.discord.show_game_name,
+                    "Show detected game name in Discord status",
+                ),
+            )
+            .changed()
+        {
+            config_changed = true;
+        }
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Create a free app named \"RustClip\" in the Discord Developer Portal, then copy its Application ID here.",
+            )
+            .size(11.5)
+            .color(TEXT_MUTED),
+        );
+    });
+
+    ui.add_space(12.0);
+
     // --- Storage & App Behavior ---
     card_frame().show(ui, |ui| {
         ui.label(
@@ -362,5 +537,19 @@ pub fn show(app: &mut RustClipApp, ui: &mut egui::Ui, ctx: &egui::Context) {
     }
     if hotkeys_changed {
         app.apply_hotkeys();
+    }
+}
+
+fn open_url(url: &str) {
+    let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            windows::core::PCWSTR(wide.as_ptr()),
+            None,
+            None,
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
     }
 }

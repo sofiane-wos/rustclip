@@ -79,6 +79,29 @@ pub fn show(app: &mut RustClipApp, ui: &mut egui::Ui, status: &EngineStatus) {
                                 .color(ACCENT_BLUE),
                         );
                     }
+                    let discord_status = app.discord.status.read().clone();
+                    if app.config.discord.enabled {
+                        ui.label(
+                            RichText::new(format!("Discord: {}", discord_status))
+                                .size(11.5)
+                                .color(if discord_status == "Connected" {
+                                    ACCENT_GREEN
+                                } else {
+                                    TEXT_MUTED
+                                }),
+                        );
+                    }
+                    if app.config.voice.enabled && status.replay_active {
+                        ui.label(
+                            RichText::new(format!("Voice: {}", status.voice_status))
+                                .size(11.5)
+                                .color(if status.voice_status.starts_with("Listening") {
+                                    ACCENT_GREEN
+                                } else {
+                                    TEXT_MUTED
+                                }),
+                        );
+                    }
                 });
             });
         });
@@ -299,6 +322,13 @@ pub fn show(app: &mut RustClipApp, ui: &mut egui::Ui, status: &EngineStatus) {
             ui.add_space(16.0);
             if ui
                 .checkbox(&mut app.config.audio.capture_mic, "Microphone")
+                .changed()
+            {
+                changed = true;
+            }
+            ui.add_space(16.0);
+            if ui
+                .checkbox(&mut app.config.voice.enabled, "Voice Clip (\"clip it\")")
                 .changed()
             {
                 changed = true;

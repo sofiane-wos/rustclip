@@ -7,8 +7,10 @@ Lightweight, native Windows 10/11 screen recorder and instant replay clipping ap
 - **Resolutions & frame rates** — **720p**, **1080p**, and **4K (2160p)** at **30 FPS** or **60 FPS**.
 - **Hardware-accelerated pipeline** — DXGI Desktop Duplication + Direct3D 11 Video Processor (GPU scaling & BGRA→NV12) + Media Foundation H.264 hardware encoder (AMD AMF / NVIDIA NVENC / Intel QuickSync), with automatic Microsoft software H.264 fallback.
 - **Audio** — WASAPI system loopback audio + optional microphone toggle with independent volume sliders, muxed as AAC.
-- **Global hotkeys & tray** — works inside fullscreen games; shows native Windows toast notifications when clips are saved.
-- **Desktop UI** — sleek dark interface with Dashboard, Clips library (play, reveal in Explorer, rename, delete), and Settings.
+- **Global hotkeys & tray** — works inside fullscreen games; shows native Windows toast notifications and plays a subtle confirmation chime when clips are saved.
+- **Voice Clip ("clip it")** — lightweight offline Windows SAPI 5.4 voice trigger; runs **only** while Instant Replay is active (0% extra CPU & 0 MB RAM when idle).
+- **Discord Rich Presence** — native Rust IPC client showing your RustClip status (and optionally detected game) on Discord.
+- **Desktop UI** — sleek dark interface with Dashboard, Clips library (play, reveal in Explorer, rename, delete, filter by game folder), and Settings.
 - **Idle-zero overhead** — when Instant Replay and Recording are both off, capture threads sleep completely (0% capture CPU/GPU, 0 MB buffer RAM).
 
 ## Default Hotkeys
