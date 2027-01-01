@@ -265,7 +265,10 @@ fn lookup_game_alias(exe_lower: &str) -> Option<&'static str> {
         "cod" | "modernwarfare" | "warzone" => "Call of Duty",
         "deadbydaylight-win64-shipping" => "Dead by Daylight",
         "marvel-win64-shipping" => "Marvel Rivals",
-        "thefinals" | "discovery" => "THE FINALS",
+        "thefinals" | "discovery" | "discovery-win64-shipping" => "THE FINALS",
+        "left4dead2" => "Left 4 Dead 2",
+        "sotgame" => "Sea of Thieves",
+        "deadlock" | "project8" => "Deadlock",
         "palworld-win64-shipping" => "Palworld",
         "bg3" | "bg3_dx11" => "Baldur's Gate 3",
         "warframe.x64" => "Warframe",
@@ -296,14 +299,28 @@ fn lookup_game_alias(exe_lower: &str) -> Option<&'static str> {
     Some(alias)
 }
 
+fn is_invisible_format_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
+}
+
 fn clean_window_title(title: &str) -> String {
-    let mut s = title.trim().to_string();
+    let stripped_invisible: String = title
+        .chars()
+        .filter(|&c| !is_invisible_format_char(c))
+        .collect();
+    let mut s = stripped_invisible.trim().to_string();
     // Strip common trailing version/browser tags only if a meaningful prefix exists.
     for suffix in [
         " - Google Chrome",
         " — Mozilla Firefox",
         " - Mozilla Firefox",
-        " - Microsoft\u{200b} Edge",
         " - Microsoft Edge",
         " - Brave",
         " - Opera",
@@ -355,7 +372,9 @@ pub fn sanitize_folder_name(raw: &str) -> String {
     let mut last_was_space = false;
 
     for ch in raw.chars() {
-        if ch.is_control()
+        if is_invisible_format_char(ch) {
+            continue;
+        } else if ch.is_control()
             || matches!(
                 ch,
                 '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
@@ -459,5 +478,9 @@ mod tests {
         assert_eq!(sanitize_folder_name("CON"), "CON_Game");
         assert_eq!(sanitize_folder_name("   ...   "), "Desktop");
         assert_eq!(sanitize_folder_name("Game   Name..."), "Game Name");
+        assert_eq!(
+            sanitize_folder_name("\u{FEFF}\u{200B}TH\u{200B}E \u{FEFF}FINA\u{200B}LS"),
+            "THE FINALS"
+        );
     }
 }

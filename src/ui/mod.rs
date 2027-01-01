@@ -2,7 +2,9 @@ mod clips_view;
 mod dashboard;
 mod settings_view;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
@@ -66,6 +68,7 @@ pub struct RustClipApp {
     pub ui_notice: Option<(String, bool)>,
     hidden_in_tray: bool,
     quitting: bool,
+    force_quit: Arc<AtomicBool>,
 }
 
 impl RustClipApp {
@@ -74,14 +77,22 @@ impl RustClipApp {
 
         let (tray_tx, tray_rx) = mpsc::channel::<TrayEvent>();
         let (engine_tx, engine_rx) = mpsc::channel::<EngineEvent>();
+        let force_quit = Arc::new(AtomicBool::new(false));
 
-        let tray = TrayHandle::spawn(config.hotkeys.clone(), tray_tx, cc.egui_ctx.clone());
+        let tray = TrayHandle::spawn(
+            config.hotkeys.clone(),
+            tray_tx,
+            Arc::clone(&force_quit),
+            cc.egui_ctx.clone(),
+        );
         let engine = EngineHandle::start(
             config.clone(),
             engine_tx,
             Some(tray.clone()),
             cc.egui_ctx.clone(),
         );
+        // Connect tray & global hotkeys straight to engine so clipping works even when hidden in tray.
+        tray.attach_engine(engine.cmd_sender());
 
         if config.start_replay_on_launch {
             engine.send(EngineCommand::StartReplay);
@@ -109,6 +120,7 @@ impl RustClipApp {
             ui_notice: None,
             hidden_in_tray: false,
             quitting: false,
+            force_quit,
         }
     }
 
@@ -143,20 +155,8 @@ impl RustClipApp {
                 TrayEvent::ShowWindow => {
                     self.hidden_in_tray = false;
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
-                }
-                TrayEvent::SaveClip => {
-                    self.engine.send(EngineCommand::SaveClip { duration_secs: None });
-                }
-                TrayEvent::ToggleReplay => {
-                    self.engine.send(EngineCommand::ToggleReplay);
-                }
-                TrayEvent::ToggleRecord => {
-                    self.engine.send(EngineCommand::ToggleRecording);
-                }
-                TrayEvent::Quit => {
-                    self.quitting = true;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             }
         }
@@ -211,6 +211,9 @@ impl eframe::App for RustClipApp {
         self.process_events(ctx);
 
         // Minimize to tray on close (unless the user explicitly chose Quit from the tray or UI).
+        if self.force_quit.load(Ordering::SeqCst) {
+            self.quitting = true;
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             if self.config.minimize_to_tray_on_close {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);

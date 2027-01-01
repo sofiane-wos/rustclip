@@ -346,6 +346,15 @@ pub fn show(app: &mut RustClipApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         {
             config_changed = true;
         }
+        if ui
+            .checkbox(
+                &mut app.config.play_sound_on_clip,
+                "Play notification sound when clipping (chime on save, soft alert on error)",
+            )
+            .changed()
+        {
+            config_changed = true;
+        }
     });
 
     if config_changed {

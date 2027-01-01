@@ -245,3 +245,116 @@ pub fn write_clip_snapshot(
     let size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     Ok(size_bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::dxgi::DxgiCapturer;
+    use crate::encode::h264::H264Encoder;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    #[ignore]
+    fn live_hardware_capture_to_mp4() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let _mf = MfGuard::start().expect("MFStartup failed");
+
+        let width = 1920;
+        let height = 1080;
+        let fps = 60;
+        let bitrate = 22_000_000;
+        let frame_dur_hns = 10_000_000_i64 / fps as i64;
+
+        let mut capturer =
+            DxgiCapturer::new(0, width, height, fps).expect("DxgiCapturer::new failed");
+        let mut encoder =
+            H264Encoder::new(&capturer.device, width, height, fps, bitrate)
+                .expect("H264Encoder::new failed");
+
+        println!("Encoder backend: {}", encoder.backend.display_name());
+        println!("use_d3d11_input: {}", encoder.use_d3d11_input);
+
+        let mut video_packets = Vec::new();
+        let mut keyframes = 0usize;
+        let start = Instant::now();
+        for i in 0..90u64 {
+            match capturer.capture_next_nv12(20) {
+                Ok(Some(tex)) => {
+                    let pts = (i as i64) * frame_dur_hns;
+                    match encoder.encode_frame(
+                        &tex,
+                        &capturer.device,
+                        &capturer.context,
+                        pts,
+                        frame_dur_hns,
+                    ) {
+                        Ok(pkts) => {
+                            for p in pkts {
+                                if p.is_keyframe {
+                                    keyframes += 1;
+                                }
+                                video_packets.push(p);
+                            }
+                        }
+                        Err(e) => {
+                            panic!("encode_frame failed at frame {}: {:#}", i, e);
+                        }
+                    }
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) => println!("capture_next_nv12 err at {}: {:#}", i, e),
+            }
+            std::thread::sleep(Duration::from_millis(12));
+        }
+
+        let sps_pps = encoder.sps_pps().map(|b| b.to_vec()).unwrap_or_default();
+        println!(
+            "Captured in {:?}: {} video packets, {} keyframes, sps_pps len={}",
+            start.elapsed(),
+            video_packets.len(),
+            keyframes,
+            sps_pps.len()
+        );
+        assert!(!video_packets.is_empty(), "No video packets produced!");
+        assert!(!sps_pps.is_empty(), "No SPS/PPS extracted!");
+
+        // Synthetic silent 48 kHz stereo PCM audio (~1.5s)
+        let mut audio_packets = Vec::new();
+        for i in 0..75i64 {
+            audio_packets.push(AudioPcmPacket {
+                data: vec![0i16; 960 * 2],
+                pts_hns: i * 200_000,
+                duration_hns: 200_000,
+            });
+        }
+
+        let out_path = std::env::temp_dir().join("rustclip_diag_test.mp4");
+        let size = write_clip_snapshot(
+            &out_path,
+            width,
+            height,
+            fps,
+            bitrate,
+            &sps_pps,
+            &video_packets,
+            &audio_packets,
+        )
+        .expect("write_clip_snapshot failed");
+
+        let bytes = fs::read(&out_path).expect("failed to read output mp4");
+        println!("Output MP4: {:?}, size={} bytes", out_path, size);
+        let has_ftyp = bytes.len() >= 8 && &bytes[4..8] == b"ftyp";
+        println!("Has ftyp header: {}", has_ftyp);
+        let _ = fs::remove_file(&out_path);
+
+        drop(encoder);
+        drop(capturer);
+        drop(_mf);
+        unsafe { CoUninitialize() };
+
+        assert!(size > 50_000, "Output MP4 too small: {} bytes", size);
+        assert!(has_ftyp, "Output MP4 missing ftyp header!");
+    }
+}

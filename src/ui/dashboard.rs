@@ -327,9 +327,10 @@ pub fn show(app: &mut RustClipApp, ui: &mut egui::Ui, status: &EngineStatus) {
 
         if app.clips.is_empty() {
             ui.label(
-                RichText::new(
-                    "No clips yet. Enable Instant Replay and press Save Clip (or Alt+F10) to capture your first moment!",
-                )
+                RichText::new(format!(
+                    "No clips yet. Enable Instant Replay and press Save Clip (or {}) to capture your first moment!",
+                    app.config.hotkeys.save_clip.display_name()
+                ))
                 .size(13.0)
                 .color(TEXT_MUTED),
             );

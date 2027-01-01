@@ -19,6 +19,7 @@ use crate::encode::h264::H264Encoder;
 use crate::encode::mp4::{write_clip_snapshot, Mp4Writer};
 use crate::encode::MfGuard;
 use crate::game_detect::detect_foreground_window;
+use crate::sound;
 use crate::tray_and_hotkeys::TrayHandle;
 
 #[derive(Clone, Debug)]
@@ -116,6 +117,10 @@ impl EngineHandle {
 
     pub fn send(&self, cmd: EngineCommand) {
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    pub fn cmd_sender(&self) -> Sender<EngineCommand> {
+        self.cmd_tx.clone()
     }
 
     pub fn shutdown(&mut self) {
@@ -547,6 +552,9 @@ fn handle_command(
                 replay_buffer.clear();
                 status.write().last_message = Some("Instant Replay enabled".to_string());
                 status.write().last_error = None;
+                if config.play_sound_on_clip {
+                    sound::play_subtle_click();
+                }
                 update_tray_tooltip(tray, *replay_active, live_recording.is_some());
                 if config.show_notifications {
                     if let Some(t) = tray {
@@ -570,6 +578,9 @@ fn handle_command(
                 status.write().buffered_secs = 0.0;
                 status.write().buffer_memory_bytes = 0;
                 status.write().last_message = Some("Instant Replay stopped".to_string());
+                if config.play_sound_on_clip {
+                    sound::play_subtle_click();
+                }
                 update_tray_tooltip(tray, *replay_active, live_recording.is_some());
             }
         }
@@ -599,12 +610,6 @@ fn handle_command(
             if live_recording.is_none() {
                 refresh_detected_game(last_active_game, status);
                 let target_dir = config.target_dir_for_game(last_active_game);
-                if let Err(err) = fs::create_dir_all(&target_dir) {
-                    let msg = format!("Failed to create folder {:?}: {}", target_dir, err);
-                    status.write().last_error = Some(msg.clone());
-                    let _ = event_tx.send(EngineEvent::Error(msg));
-                    return;
-                }
                 let stamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
                 let path = target_dir.join(format!("Recording_{}.mp4", stamp));
                 let folder_label = if config.organize_by_game {
@@ -629,6 +634,9 @@ fn handle_command(
                     format!("Recording started (folder: {})", folder_label)
                 };
                 status.write().last_message = Some(msg.clone());
+                if config.play_sound_on_clip {
+                    sound::play_subtle_click();
+                }
                 update_tray_tooltip(tray, *replay_active, true);
                 if config.show_notifications {
                     if let Some(t) = tray {
@@ -671,9 +679,12 @@ fn handle_command(
             if !*replay_active {
                 let msg = "Enable Instant Replay first to save clips.".to_string();
                 status.write().last_message = Some(msg.clone());
+                if config.play_sound_on_clip {
+                    sound::play_clip_error();
+                }
                 if config.show_notifications {
                     if let Some(t) = tray {
-                        t.show_toast("RustClip", &msg);
+                        t.show_toast("RustClip — Not Saved", &msg);
                     }
                 }
                 egui_ctx.request_repaint();
@@ -687,27 +698,36 @@ fn handle_command(
                 .map(|b| b.to_vec())
             else {
                 let msg = "Warming up encoder — try clipping again in a moment.".to_string();
-                status.write().last_message = Some(msg);
+                status.write().last_message = Some(msg.clone());
+                if config.play_sound_on_clip {
+                    sound::play_clip_error();
+                }
+                if config.show_notifications {
+                    if let Some(t) = tray {
+                        t.show_toast("RustClip — Not Saved", &msg);
+                    }
+                }
                 egui_ctx.request_repaint();
                 return;
             };
 
             let Some((video, audio, actual_secs)) = replay_buffer.snapshot_last(target_secs) else {
                 let msg = "No buffered frames yet — wait 1–2 seconds and try again.".to_string();
-                status.write().last_message = Some(msg);
+                status.write().last_message = Some(msg.clone());
+                if config.play_sound_on_clip {
+                    sound::play_clip_error();
+                }
+                if config.show_notifications {
+                    if let Some(t) = tray {
+                        t.show_toast("RustClip — Not Saved", &msg);
+                    }
+                }
                 egui_ctx.request_repaint();
                 return;
             };
 
             refresh_detected_game(last_active_game, status);
             let target_dir = config.target_dir_for_game(last_active_game);
-            if let Err(err) = fs::create_dir_all(&target_dir) {
-                let msg = format!("Failed to create folder {:?}: {}", target_dir, err);
-                status.write().last_error = Some(msg.clone());
-                let _ = event_tx.send(EngineEvent::Error(msg));
-                return;
-            }
-
             let stamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
             let path = target_dir.join(format!("Clip_{}_{}s.mp4", stamp, target_secs));
             let saved_game_folder = if config.organize_by_game {
@@ -719,6 +739,7 @@ fn handle_command(
             let fps = config.fps.as_u32();
             let bitrate_bps = config.bitrate_bps();
             let show_notif = config.show_notifications;
+            let play_sound = config.play_sound_on_clip;
             let event_tx_bg = event_tx.clone();
             let status_bg = Arc::clone(status);
             let tray_bg = tray.clone();
@@ -742,7 +763,7 @@ fn handle_command(
                     );
                     status_bg.write().saving_clip = false;
                     match res {
-                        Ok(size_bytes) => {
+                        Ok(size_bytes) if size_bytes > 0 => {
                             let fname = path
                                 .file_name()
                                 .map(|n| n.to_string_lossy().to_string())
@@ -755,6 +776,9 @@ fn handle_command(
                             };
                             status_bg.write().last_message = Some(msg.clone());
                             status_bg.write().last_error = None;
+                            if play_sound {
+                                sound::play_clip_saved();
+                            }
                             let _ = event_tx_bg.send(EngineEvent::ClipSaved {
                                 path,
                                 duration_secs: actual_secs,
@@ -766,10 +790,29 @@ fn handle_command(
                                 }
                             }
                         }
+                        Ok(_) => {
+                            let _ = fs::remove_file(&path);
+                            let msg = "Failed to save clip: output file was empty.".to_string();
+                            log::error!("{}", msg);
+                            status_bg.write().last_error = Some(msg.clone());
+                            if play_sound {
+                                sound::play_clip_error();
+                            }
+                            let _ = event_tx_bg.send(EngineEvent::Error(msg.clone()));
+                            if show_notif {
+                                if let Some(t) = &tray_bg {
+                                    t.show_toast("RustClip Error", &msg);
+                                }
+                            }
+                        }
                         Err(err) => {
+                            let _ = fs::remove_file(&path);
                             let msg = format!("Failed to save clip: {:#}", err);
                             log::error!("{}", msg);
                             status_bg.write().last_error = Some(msg.clone());
+                            if play_sound {
+                                sound::play_clip_error();
+                            }
                             let _ = event_tx_bg.send(EngineEvent::Error(msg.clone()));
                             if show_notif {
                                 if let Some(t) = &tray_bg {
@@ -846,6 +889,9 @@ fn finalize_recording(
                     format!("Saved recording {} ({:.1}s)", fname, elapsed)
                 };
                 status.write().last_message = Some(msg.clone());
+                if size_bytes > 0 && config.play_sound_on_clip {
+                    sound::play_clip_saved();
+                }
                 let _ = event_tx.send(EngineEvent::RecordingSaved {
                     path: rec.path,
                     duration_secs: elapsed,
@@ -858,15 +904,22 @@ fn finalize_recording(
                 }
             }
             Err(err) => {
+                let _ = fs::remove_file(&rec.path);
                 let msg = format!("Failed to finalize recording: {:#}", err);
                 log::error!("{}", msg);
                 status.write().last_error = Some(msg.clone());
+                if config.play_sound_on_clip {
+                    sound::play_clip_error();
+                }
                 let _ = event_tx.send(EngineEvent::Error(msg));
             }
         }
     } else {
         let msg = "Recording stopped before first frame was written.".to_string();
         status.write().last_message = Some(msg);
+        if config.play_sound_on_clip {
+            sound::play_clip_error();
+        }
     }
     egui_ctx.request_repaint();
 }

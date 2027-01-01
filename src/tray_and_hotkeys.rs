@@ -1,9 +1,10 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use eframe::egui::Context;
+use eframe::egui::{Context, ViewportCommand};
 use parking_lot::Mutex;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -23,6 +24,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 
 use crate::config::HotkeyConfig;
+use crate::engine::EngineCommand;
+
+pub const TRAY_WINDOW_CLASS: PCWSTR = w!("RustClipTrayMsgWindow");
 
 const HOTKEY_ID_SAVE_CLIP: i32 = 1;
 const HOTKEY_ID_TOGGLE_RECORD: i32 = 2;
@@ -32,6 +36,7 @@ const WM_TRAY_CALLBACK: u32 = WM_APP + 10;
 const WM_UPDATE_HOTKEYS: u32 = WM_APP + 11;
 const WM_SHOW_TOAST: u32 = WM_APP + 12;
 const WM_UPDATE_TOOLTIP: u32 = WM_APP + 13;
+pub const WM_BRING_TO_FRONT: u32 = WM_APP + 14;
 
 const MENU_ID_OPEN: usize = 1001;
 const MENU_ID_SAVE_CLIP: usize = 1002;
@@ -44,14 +49,12 @@ const TRAY_ICON_ID: u32 = 1;
 #[derive(Clone, Debug)]
 pub enum TrayEvent {
     ShowWindow,
-    SaveClip,
-    ToggleReplay,
-    ToggleRecord,
-    Quit,
 }
 
 struct SharedState {
     event_tx: Sender<TrayEvent>,
+    engine_cmd_tx: Mutex<Option<Sender<EngineCommand>>>,
+    force_quit: Arc<AtomicBool>,
     egui_ctx: Context,
     hotkeys: Mutex<HotkeyConfig>,
     pending_toasts: Mutex<VecDeque<(String, String)>>,
@@ -76,10 +79,13 @@ impl TrayHandle {
     pub fn spawn(
         initial_hotkeys: HotkeyConfig,
         event_tx: Sender<TrayEvent>,
+        force_quit: Arc<AtomicBool>,
         egui_ctx: Context,
     ) -> Self {
         let shared = Arc::new(SharedState {
             event_tx,
+            engine_cmd_tx: Mutex::new(None),
+            force_quit,
             egui_ctx,
             hotkeys: Mutex::new(initial_hotkeys),
             pending_toasts: Mutex::new(VecDeque::new()),
@@ -105,6 +111,12 @@ impl TrayHandle {
             shared,
             join_handle: Arc::new(Mutex::new(Some(handle))),
         }
+    }
+
+    /// Attaches the engine command channel so global hotkeys & tray menu items
+    /// dispatch directly even when the window is hidden in the system tray.
+    pub fn attach_engine(&self, tx: Sender<EngineCommand>) {
+        *self.shared.engine_cmd_tx.lock() = Some(tx);
     }
 
     pub fn update_hotkeys(&self, hotkeys: HotkeyConfig) {
@@ -160,7 +172,7 @@ impl TrayHandle {
 }
 
 fn run_win32_loop(shared: Arc<SharedState>, ready_tx: Sender<isize>) {
-    let class_name = w!("RustClipTrayMsgWindow");
+    let class_name = TRAY_WINDOW_CLASS;
     let hinstance = match unsafe { GetModuleHandleW(None) } {
         Ok(h) => HINSTANCE(h.0),
         Err(e) => {
@@ -257,15 +269,14 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_HOTKEY if !data_ptr.is_null() => {
             let wd = &*data_ptr;
-            let event = match wparam.0 as i32 {
-                HOTKEY_ID_SAVE_CLIP => Some(TrayEvent::SaveClip),
-                HOTKEY_ID_TOGGLE_RECORD => Some(TrayEvent::ToggleRecord),
-                HOTKEY_ID_TOGGLE_REPLAY => Some(TrayEvent::ToggleReplay),
+            let cmd = match wparam.0 as i32 {
+                HOTKEY_ID_SAVE_CLIP => Some(EngineCommand::SaveClip { duration_secs: None }),
+                HOTKEY_ID_TOGGLE_RECORD => Some(EngineCommand::ToggleRecording),
+                HOTKEY_ID_TOGGLE_REPLAY => Some(EngineCommand::ToggleReplay),
                 _ => None,
             };
-            if let Some(ev) = event {
-                let _ = wd.shared.event_tx.send(ev);
-                wd.shared.egui_ctx.request_repaint();
+            if let Some(cmd) = cmd {
+                dispatch_engine_cmd(&wd.shared, cmd);
             }
             LRESULT(0)
         }
@@ -274,14 +285,19 @@ unsafe extern "system" fn wnd_proc(
             let mouse_msg = (lparam.0 & 0xFFFF) as u32;
             match mouse_msg {
                 WM_LBUTTONDBLCLK => {
-                    let _ = wd.shared.event_tx.send(TrayEvent::ShowWindow);
-                    wd.shared.egui_ctx.request_repaint();
+                    bring_window_to_front(&wd.shared);
                 }
                 WM_RBUTTONUP => {
                     show_context_menu(hwnd, &wd.shared);
                 }
                 _ => {}
             }
+            LRESULT(0)
+        }
+        WM_BRING_TO_FRONT if !data_ptr.is_null() => {
+            let wd = &*data_ptr;
+            bring_window_to_front(&wd.shared);
+            show_balloon_toast(hwnd, "RustClip", "RustClip is already running.");
             LRESULT(0)
         }
         WM_UPDATE_HOTKEYS if !data_ptr.is_null() => {
@@ -393,19 +409,37 @@ fn show_context_menu(hwnd: HWND, shared: &SharedState) {
         );
         let _ = DestroyMenu(menu);
 
-        let ev = match cmd.0 as usize {
-            MENU_ID_OPEN => Some(TrayEvent::ShowWindow),
-            MENU_ID_SAVE_CLIP => Some(TrayEvent::SaveClip),
-            MENU_ID_TOGGLE_REPLAY => Some(TrayEvent::ToggleReplay),
-            MENU_ID_TOGGLE_RECORD => Some(TrayEvent::ToggleRecord),
-            MENU_ID_QUIT => Some(TrayEvent::Quit),
-            _ => None,
-        };
-        if let Some(ev) = ev {
-            let _ = shared.event_tx.send(ev);
-            shared.egui_ctx.request_repaint();
+        match cmd.0 as usize {
+            MENU_ID_OPEN => bring_window_to_front(shared),
+            MENU_ID_SAVE_CLIP => {
+                dispatch_engine_cmd(shared, EngineCommand::SaveClip { duration_secs: None });
+            }
+            MENU_ID_TOGGLE_REPLAY => dispatch_engine_cmd(shared, EngineCommand::ToggleReplay),
+            MENU_ID_TOGGLE_RECORD => dispatch_engine_cmd(shared, EngineCommand::ToggleRecording),
+            MENU_ID_QUIT => {
+                shared.force_quit.store(true, Ordering::SeqCst);
+                shared.egui_ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                shared.egui_ctx.send_viewport_cmd(ViewportCommand::Close);
+                shared.egui_ctx.request_repaint();
+            }
+            _ => {}
         }
     }
+}
+
+fn dispatch_engine_cmd(shared: &SharedState, cmd: EngineCommand) {
+    if let Some(tx) = shared.engine_cmd_tx.lock().as_ref() {
+        let _ = tx.send(cmd);
+    }
+    shared.egui_ctx.request_repaint();
+}
+
+fn bring_window_to_front(shared: &SharedState) {
+    let _ = shared.event_tx.send(TrayEvent::ShowWindow);
+    shared.egui_ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+    shared.egui_ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+    shared.egui_ctx.send_viewport_cmd(ViewportCommand::Focus);
+    shared.egui_ctx.request_repaint();
 }
 
 fn add_tray_icon(hwnd: HWND, icon: HICON, tip: &str) {

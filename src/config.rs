@@ -244,6 +244,8 @@ pub struct AppConfig {
     pub minimize_to_tray_on_close: bool,
     pub start_replay_on_launch: bool,
     pub show_notifications: bool,
+    #[serde(default = "default_true")]
+    pub play_sound_on_clip: bool,
 }
 
 impl Default for AppConfig {
@@ -265,6 +267,7 @@ impl Default for AppConfig {
             minimize_to_tray_on_close: true,
             start_replay_on_launch: false,
             show_notifications: true,
+            play_sound_on_clip: true,
         }
     }
 }
